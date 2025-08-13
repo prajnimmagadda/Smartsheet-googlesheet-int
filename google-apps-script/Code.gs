@@ -5,9 +5,34 @@
 
 // Configuration - Update these values
 const CONFIG = {
+  // Smartsheet configuration - Support for multiple Smartsheets
   SMARTSHEET_ACCESS_TOKEN: 'YOUR_SMARTSHEET_ACCESS_TOKEN',
-  SMARTSHEET_SHEET_ID: 'YOUR_SMARTSHEET_SHEET_ID',
+  SMARTSHEET_SHEET_ID: 'YOUR_SMARTSHEET_SHEET_ID', // Default/primary Smartsheet
   GOOGLE_SHEET_ID: SpreadsheetApp.getActiveSpreadsheet().getId(),
+  
+  // Multiple Smartsheet configuration
+  MULTI_SMARTSHEET_ENABLED: true, // Enable support for multiple Smartsheets
+  SMARTSHEET_SOURCES: {
+    // Primary Smartsheet (existing)
+    'primary': {
+      id: 'YOUR_SMARTSHEET_SHEET_ID',
+      name: 'Primary Smartsheet',
+      description: 'Main project tracking sheet'
+    },
+    // Add more Smartsheets here
+    'timeline': {
+      id: 'YOUR_TIMELINE_SMARTSHEET_ID',
+      name: 'Software Timeline',
+      description: 'Software development timeline'
+    },
+    'tasks': {
+      id: 'YOUR_TASKS_SMARTSHEET_ID',
+      name: 'Task Management',
+      description: 'Task tracking and management'
+    }
+    // Add more as needed: 'source_name': { id: 'sheet_id', name: 'Display Name', description: 'Description' }
+  },
+  
   WEBHOOK_SECRET: 'YOUR_WEBHOOK_SECRET', // Optional: for webhook verification
   MAPPING_SHEET_NAME: 'CellMapping', // Sheet that contains cell mappings
   LOG_SHEET_NAME: 'IntegrationLog', // Sheet for logging integration activities
@@ -196,14 +221,28 @@ async function processSmartsheetEvent(event) {
       throw new Error('Missing required fields: columnId or rowId');
     }
     
+    // Determine Smartsheet source from the event
+    let smartsheetSource = 'primary';
+    if (CONFIG.MULTI_SMARTSHEET_ENABLED && event.sheetId) {
+      // Try to identify the Smartsheet source by sheet ID
+      for (const [sourceKey, source] of Object.entries(CONFIG.SMARTSHEET_SOURCES)) {
+        if (source.id == event.sheetId) {
+          smartsheetSource = sourceKey;
+          break;
+        }
+      }
+    }
+    
     // Get the mapping for this cell with retry logic
-    const mapping = await retryOperation(() => getCellMapping(columnId, rowId), 'getCellMapping');
+    const mapping = await retryOperation(() => getCellMapping(columnId, rowId, smartsheetSource), 'getCellMapping');
     
     if (!mapping) {
       if (CONFIG.ENABLE_DETAILED_LOGGING) {
         logActivity('INFO', 'No mapping found for cell', {
           columnId: columnId,
-          rowId: rowId
+          rowId: rowId,
+          smartsheetSource: smartsheetSource,
+          sheetId: event.sheetId
         });
       }
       return;
@@ -221,6 +260,7 @@ async function processSmartsheetEvent(event) {
     
     logActivity('SUCCESS', 'Cell updated successfully', {
       smartsheetCell: `${columnId}:${rowId}`,
+      smartsheetSource: smartsheetSource,
       googleSheetCell: `${mapping.sheetName}!${mapping.cellRange}`,
       value: value,
       processingTime: processingTime,
@@ -242,7 +282,7 @@ async function processSmartsheetEvent(event) {
 /**
  * Get cell mapping from the mapping sheet
  */
-function getCellMapping(columnId, rowId) {
+function getCellMapping(columnId, rowId, smartsheetSource = 'primary') {
   try {
     const mappingSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG.MAPPING_SHEET_NAME);
     if (!mappingSheet) {
@@ -253,17 +293,42 @@ function getCellMapping(columnId, rowId) {
     const data = mappingSheet.getDataRange().getValues();
     const headers = data[0];
     
+    // Determine column indices based on mapping structure
+    let sourceColIndex, columnIdColIndex, rowIdColIndex, sheetNameColIndex, cellRangeColIndex, descriptionColIndex;
+    
+    if (CONFIG.MULTI_SMARTSHEET_ENABLED && headers.includes('SmartsheetSource')) {
+      // Enhanced mapping structure with Smartsheet source
+      sourceColIndex = headers.indexOf('SmartsheetSource');
+      columnIdColIndex = headers.indexOf('SmartsheetColumnId');
+      rowIdColIndex = headers.indexOf('SmartsheetRowId');
+      sheetNameColIndex = headers.indexOf('GoogleSheetName');
+      cellRangeColIndex = headers.indexOf('GoogleSheetCell');
+      descriptionColIndex = headers.indexOf('Description');
+    } else {
+      // Legacy mapping structure
+      sourceColIndex = -1; // No source column
+      columnIdColIndex = headers.indexOf('SmartsheetColumnId');
+      rowIdColIndex = headers.indexOf('SmartsheetRowId');
+      sheetNameColIndex = headers.indexOf('GoogleSheetName');
+      cellRangeColIndex = headers.indexOf('GoogleSheetCell');
+      descriptionColIndex = headers.indexOf('Description');
+    }
+    
     // Find the row that matches the Smartsheet column and row IDs
     for (let i = 1; i < data.length; i++) {
       const row = data[i];
-      const smartsheetColumnId = row[headers.indexOf('SmartsheetColumnId')];
-      const smartsheetRowId = row[headers.indexOf('SmartsheetRowId')];
       
-      if (smartsheetColumnId == columnId && smartsheetRowId == rowId) {
+      // Check if this mapping matches the criteria
+      const matchesSource = sourceColIndex === -1 || row[sourceColIndex] === smartsheetSource;
+      const matchesColumn = row[columnIdColIndex] == columnId;
+      const matchesRow = row[rowIdColIndex] == rowId;
+      
+      if (matchesSource && matchesColumn && matchesRow) {
         return {
-          sheetName: row[headers.indexOf('GoogleSheetName')],
-          cellRange: row[headers.indexOf('GoogleSheetCell')],
-          description: row[headers.indexOf('Description')] || ''
+          smartsheetSource: sourceColIndex !== -1 ? row[sourceColIndex] : 'primary',
+          sheetName: row[sheetNameColIndex],
+          cellRange: row[cellRangeColIndex],
+          description: row[descriptionColIndex] || ''
         };
       }
     }
@@ -274,7 +339,8 @@ function getCellMapping(columnId, rowId) {
     logActivity('ERROR', 'Failed to get cell mapping', {
       error: error.toString(),
       columnId: columnId,
-      rowId: rowId
+      rowId: rowId,
+      smartsheetSource: smartsheetSource
     });
     return null;
   }
@@ -336,34 +402,108 @@ function logActivity(level, message, details = {}) {
 /**
  * Manual sync function - can be triggered manually or via time-based trigger
  */
-function manualSync() {
+function manualSync(smartsheetSource = null) {
   try {
-    logActivity('INFO', 'Manual sync started');
+    logActivity('INFO', 'Manual sync started', {
+      smartsheetSource: smartsheetSource || 'all'
+    });
     
     // Get all mappings
     const mappings = getAllMappings();
-    
-    // Get current data from Smartsheet
-    const smartsheetData = getSmartsheetData();
+    if (mappings.length === 0) {
+      logActivity('WARN', 'No mappings found for manual sync');
+      return;
+    }
     
     let updateCount = 0;
-    
-    // Track updated sheets for timestamp updates
     const updatedSheets = new Set();
     
-    // Update each mapped cell
-    mappings.forEach(mapping => {
-      const cellData = smartsheetData.find(cell => 
-        cell.columnId == mapping.smartsheetColumnId && 
-        cell.rowId == mapping.smartsheetRowId
+    // If specific source is provided, only sync that source
+    if (smartsheetSource) {
+      if (!CONFIG.MULTI_SMARTSHEET_ENABLED || !CONFIG.SMARTSHEET_SOURCES[smartsheetSource]) {
+        throw new Error(`Invalid Smartsheet source: ${smartsheetSource}`);
+      }
+      
+      // Get Smartsheet data for specific source
+      const smartsheetData = getSmartsheetData(smartsheetSource);
+      if (!smartsheetData || smartsheetData.length === 0) {
+        logActivity('WARN', `No Smartsheet data found for source: ${smartsheetSource}`);
+        return;
+      }
+      
+      // Process mappings for this source only
+      const sourceMappings = mappings.filter(mapping => 
+        mapping.smartsheetSource === smartsheetSource
       );
       
-      if (cellData) {
-        updateGoogleSheetCell(mapping.sheetName, mapping.cellRange, cellData.value);
-        updatedSheets.add(mapping.sheetName);
-        updateCount++;
+      sourceMappings.forEach(mapping => {
+        const cellData = smartsheetData.find(cell => 
+          cell.columnId == mapping.smartsheetColumnId && 
+          cell.rowId == mapping.smartsheetRowId
+        );
+        
+        if (cellData) {
+          updateGoogleSheetCell(mapping.sheetName, mapping.cellRange, cellData.value);
+          updatedSheets.add(mapping.sheetName);
+          updateCount++;
+        }
+      });
+      
+    } else {
+      // Sync all sources
+      if (CONFIG.MULTI_SMARTSHEET_ENABLED) {
+        for (const [sourceKey, source] of Object.entries(CONFIG.SMARTSHEET_SOURCES)) {
+          try {
+            const smartsheetData = getSmartsheetData(sourceKey);
+            if (!smartsheetData || smartsheetData.length === 0) {
+              logActivity('WARN', `No Smartsheet data found for source: ${sourceKey}`);
+              continue;
+            }
+            
+            const sourceMappings = mappings.filter(mapping => 
+              mapping.smartsheetSource === sourceKey
+            );
+            
+            sourceMappings.forEach(mapping => {
+              const cellData = smartsheetData.find(cell => 
+                cell.columnId == mapping.smartsheetColumnId && 
+                cell.rowId == mapping.smartsheetRowId
+              );
+              
+              if (cellData) {
+                updateGoogleSheetCell(mapping.sheetName, mapping.cellRange, cellData.value);
+                updatedSheets.add(mapping.sheetName);
+                updateCount++;
+              }
+            });
+          } catch (sourceError) {
+            logActivity('ERROR', `Failed to sync source: ${sourceKey}`, {
+              error: sourceError.toString()
+            });
+          }
+        }
+      } else {
+        // Legacy single Smartsheet sync
+        const smartsheetData = getSmartsheetData();
+        if (!smartsheetData || smartsheetData.length === 0) {
+          logActivity('WARN', 'No Smartsheet data found for manual sync');
+          return;
+        }
+        
+        mappings.forEach(mapping => {
+          const cellData = smartsheetData.find(cell => 
+            cell.columnId == mapping.smartsheetColumnId && 
+            cell.rowId == mapping.smartsheetRowId
+          );
+          
+          if (cellData) {
+            updateGoogleSheetCell(mapping.sheetName, mapping.cellRange, cellData.value);
+            updatedSheets.add(mapping.sheetName);
+            updateCount++;
+          }
+        });
       }
-    });
+    }
     
     // Update timestamps for all sheets that were modified
     if (CONFIG.UPDATE_TIMESTAMP_ENABLED) {
@@ -380,12 +520,14 @@ function manualSync() {
     }
     
     logActivity('SUCCESS', 'Manual sync completed', {
+      smartsheetSource: smartsheetSource || 'all',
       totalMappings: mappings.length,
       updatedCells: updateCount
     });
     
   } catch (error) {
     logActivity('ERROR', 'Manual sync failed', {
+      smartsheetSource: smartsheetSource,
       error: error.toString(),
       stack: error.stack
     });
@@ -406,14 +548,36 @@ function getAllMappings() {
     const headers = data[0];
     const mappings = [];
     
+    // Determine column indices based on mapping structure
+    let sourceColIndex, columnIdColIndex, rowIdColIndex, sheetNameColIndex, cellRangeColIndex, descriptionColIndex;
+    
+    if (CONFIG.MULTI_SMARTSHEET_ENABLED && headers.includes('SmartsheetSource')) {
+      // Enhanced mapping structure with Smartsheet source
+      sourceColIndex = headers.indexOf('SmartsheetSource');
+      columnIdColIndex = headers.indexOf('SmartsheetColumnId');
+      rowIdColIndex = headers.indexOf('SmartsheetRowId');
+      sheetNameColIndex = headers.indexOf('GoogleSheetName');
+      cellRangeColIndex = headers.indexOf('GoogleSheetCell');
+      descriptionColIndex = headers.indexOf('Description');
+    } else {
+      // Legacy mapping structure
+      sourceColIndex = -1; // No source column
+      columnIdColIndex = headers.indexOf('SmartsheetColumnId');
+      rowIdColIndex = headers.indexOf('SmartsheetRowId');
+      sheetNameColIndex = headers.indexOf('GoogleSheetName');
+      cellRangeColIndex = headers.indexOf('GoogleSheetCell');
+      descriptionColIndex = headers.indexOf('Description');
+    }
+    
     for (let i = 1; i < data.length; i++) {
       const row = data[i];
       mappings.push({
-        smartsheetColumnId: row[headers.indexOf('SmartsheetColumnId')],
-        smartsheetRowId: row[headers.indexOf('SmartsheetRowId')],
-        sheetName: row[headers.indexOf('GoogleSheetName')],
-        cellRange: row[headers.indexOf('GoogleSheetCell')],
-        description: row[headers.indexOf('Description')] || ''
+        smartsheetSource: sourceColIndex !== -1 ? row[sourceColIndex] : 'primary',
+        smartsheetColumnId: row[columnIdColIndex],
+        smartsheetRowId: row[rowIdColIndex],
+        sheetName: row[sheetNameColIndex],
+        cellRange: row[cellRangeColIndex],
+        description: row[descriptionColIndex] || ''
       });
     }
     
@@ -428,9 +592,17 @@ function getAllMappings() {
 /**
  * Get data from Smartsheet using the API
  */
-function getSmartsheetData() {
+function getSmartsheetData(smartsheetSource = 'primary') {
   try {
-    const url = `https://api.smartsheet.com/2.0/sheets/${CONFIG.SMARTSHEET_SHEET_ID}`;
+    // Get the Smartsheet ID for the specified source
+    let smartsheetId;
+    if (CONFIG.MULTI_SMARTSHEET_ENABLED && CONFIG.SMARTSHEET_SOURCES[smartsheetSource]) {
+      smartsheetId = CONFIG.SMARTSHEET_SOURCES[smartsheetSource].id;
+    } else {
+      smartsheetId = CONFIG.SMARTSHEET_SHEET_ID; // Fallback to primary
+    }
+    
+    const url = `https://api.smartsheet.com/2.0/sheets/${smartsheetId}`;
     const options = {
       method: 'GET',
       headers: {
@@ -471,14 +643,42 @@ function setup() {
   try {
     const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
     
-    // Create mapping sheet
+    // Create mapping sheet with support for multiple Smartsheets
     let mappingSheet = spreadsheet.getSheetByName(CONFIG.MAPPING_SHEET_NAME);
     if (!mappingSheet) {
       mappingSheet = spreadsheet.insertSheet(CONFIG.MAPPING_SHEET_NAME);
-      mappingSheet.getRange('A1:E1').setValues([
-        ['SmartsheetColumnId', 'SmartsheetRowId', 'GoogleSheetName', 'GoogleSheetCell', 'Description']
-      ]);
-      mappingSheet.getRange('A:E').setFontWeight('bold');
+      
+      if (CONFIG.MULTI_SMARTSHEET_ENABLED) {
+        // Enhanced mapping sheet with Smartsheet source column
+        mappingSheet.getRange('A1:F1').setValues([
+          ['SmartsheetSource', 'SmartsheetColumnId', 'SmartsheetRowId', 'GoogleSheetName', 'GoogleSheetCell', 'Description']
+        ]);
+        mappingSheet.getRange('A:F').setFontWeight('bold');
+        
+        // Add sample mappings for each Smartsheet source
+        const sampleMappings = [];
+        Object.keys(CONFIG.SMARTSHEET_SOURCES).forEach((sourceKey, index) => {
+          const source = CONFIG.SMARTSHEET_SOURCES[sourceKey];
+          sampleMappings.push([
+            sourceKey, // SmartsheetSource
+            `COLUMN_ID_${index + 1}`, // SmartsheetColumnId
+            `ROW_ID_${index + 1}`, // SmartsheetRowId
+            source.name, // GoogleSheetName
+            `A${index + 1}`, // GoogleSheetCell
+            `${source.description} - Sample Mapping` // Description
+          ]);
+        });
+        
+        if (sampleMappings.length > 0) {
+          mappingSheet.getRange(2, 1, sampleMappings.length, 6).setValues(sampleMappings);
+        }
+      } else {
+        // Legacy mapping sheet structure
+        mappingSheet.getRange('A1:E1').setValues([
+          ['SmartsheetColumnId', 'SmartsheetRowId', 'GoogleSheetName', 'GoogleSheetCell', 'Description']
+        ]);
+        mappingSheet.getRange('A:E').setFontWeight('bold');
+      }
     }
     
     // Create log sheet

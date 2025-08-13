@@ -126,11 +126,19 @@ function validateMappings() {
 }
 
 /**
- * Get Smartsheet column and row information
+ * Get Smartsheet column and row information for a specific source
  */
-function getSmartsheetInfo() {
+function getSmartsheetInfo(smartsheetSource = 'primary') {
   try {
-    const url = `https://api.smartsheet.com/2.0/sheets/${CONFIG.SMARTSHEET_SHEET_ID}`;
+    // Get the Smartsheet ID for the specified source
+    let smartsheetId;
+    if (CONFIG.MULTI_SMARTSHEET_ENABLED && CONFIG.SMARTSHEET_SOURCES[smartsheetSource]) {
+      smartsheetId = CONFIG.SMARTSHEET_SOURCES[smartsheetSource].id;
+    } else {
+      smartsheetId = CONFIG.SMARTSHEET_SHEET_ID; // Fallback to primary
+    }
+    
+    const url = `https://api.smartsheet.com/2.0/sheets/${smartsheetId}`;
     const options = {
       method: 'GET',
       headers: {
@@ -158,10 +166,13 @@ function getSmartsheetInfo() {
       columns: columns,
       rows: rows,
       totalColumns: columns.length,
-      totalRows: rows.length
+      totalRows: rows.length,
+      smartsheetSource: smartsheetSource,
+      smartsheetId: smartsheetId
     };
     
     logActivity('INFO', 'Smartsheet info retrieved', {
+      smartsheetSource: smartsheetSource,
       sheetName: info.sheetName,
       totalColumns: info.totalColumns,
       totalRows: info.totalRows
@@ -171,6 +182,7 @@ function getSmartsheetInfo() {
     
   } catch (error) {
     logActivity('ERROR', 'Failed to get Smartsheet info', {
+      smartsheetSource: smartsheetSource,
       error: error.toString()
     });
     return null;
@@ -186,6 +198,153 @@ function getSmartsheetInfo() {
 
 
 
+
+/**
+ * Get information for all configured Smartsheet sources
+ */
+function getAllSmartsheetSources() {
+  try {
+    if (!CONFIG.MULTI_SMARTSHEET_ENABLED) {
+      return {
+        enabled: false,
+        sources: {
+          primary: {
+            id: CONFIG.SMARTSHEET_SHEET_ID,
+            name: 'Primary Smartsheet',
+            description: 'Default Smartsheet'
+          }
+        }
+      };
+    }
+    
+    const sources = {};
+    for (const [sourceKey, source] of Object.entries(CONFIG.SMARTSHEET_SOURCES)) {
+      sources[sourceKey] = {
+        id: source.id,
+        name: source.name,
+        description: source.description,
+        status: 'configured'
+      };
+    }
+    
+    logActivity('INFO', 'All Smartsheet sources retrieved', {
+      sourceCount: Object.keys(sources).length,
+      sources: Object.keys(sources)
+    });
+    
+    return {
+      enabled: true,
+      sources: sources
+    };
+    
+  } catch (error) {
+    logActivity('ERROR', 'Failed to get Smartsheet sources', {
+      error: error.toString()
+    });
+    return null;
+  }
+}
+
+/**
+ * Create mappings for a specific Smartsheet source
+ */
+function createMappingsForSource(smartsheetSource, googleSheetName, startCell = 'A1') {
+  try {
+    if (!CONFIG.MULTI_SMARTSHEET_ENABLED) {
+      throw new Error('Multi-Smartsheet support is not enabled');
+    }
+    
+    if (!CONFIG.SMARTSHEET_SOURCES[smartsheetSource]) {
+      throw new Error(`Smartsheet source '${smartsheetSource}' not found`);
+    }
+    
+    // Get Smartsheet information
+    const smartsheetInfo = getSmartsheetInfo(smartsheetSource);
+    if (!smartsheetInfo) {
+      throw new Error(`Failed to get information for Smartsheet source '${smartsheetSource}'`);
+    }
+    
+    // Get mapping sheet
+    const mappingSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG.MAPPING_SHEET_NAME);
+    if (!mappingSheet) {
+      throw new Error('Mapping sheet not found. Run setup() first.');
+    }
+    
+    const data = mappingSheet.getDataRange().getValues();
+    const headers = data[0];
+    
+    // Check if enhanced mapping structure is used
+    if (!headers.includes('SmartsheetSource')) {
+      throw new Error('Enhanced mapping structure not found. Run setup() to create it.');
+    }
+    
+    // Create mappings for each column in the first row
+    const newMappings = [];
+    smartsheetInfo.columns.forEach((column, index) => {
+      const cellAddress = getNextCellAddress(startCell, index);
+      newMappings.push([
+        smartsheetSource, // SmartsheetSource
+        column.id, // SmartsheetColumnId
+        smartsheetInfo.rows[0].id, // SmartsheetRowId (first row)
+        googleSheetName, // GoogleSheetName
+        cellAddress, // GoogleSheetCell
+        `${smartsheetInfo.sheetName} - ${column.title}` // Description
+      ]);
+    });
+    
+    // Add the mappings
+    if (newMappings.length > 0) {
+      const startRow = mappingSheet.getLastRow() + 1;
+      mappingSheet.getRange(startRow, 1, newMappings.length, 6).setValues(newMappings);
+    }
+    
+    logActivity('INFO', 'Mappings created for Smartsheet source', {
+      smartsheetSource: smartsheetSource,
+      mappingsCreated: newMappings.length,
+      googleSheetName: googleSheetName
+    });
+    
+    return newMappings.length;
+    
+  } catch (error) {
+    logActivity('ERROR', 'Failed to create mappings for source', {
+      smartsheetSource: smartsheetSource,
+      error: error.toString()
+    });
+    throw error;
+  }
+}
+
+/**
+ * Helper function to get next cell address
+ */
+function getNextCellAddress(startCell, offset) {
+  const match = startCell.match(/^([A-Z]+)(\d+)$/);
+  if (!match) {
+    throw new Error(`Invalid cell address: ${startCell}`);
+  }
+  
+  const column = match[1];
+  const row = parseInt(match[2]);
+  
+  // Convert column to number, add offset, convert back to letter
+  let columnNum = 0;
+  for (let i = 0; i < column.length; i++) {
+    columnNum = columnNum * 26 + (column.charCodeAt(i) - 64);
+  }
+  
+  columnNum += offset;
+  
+  // Convert back to letter
+  let newColumn = '';
+  while (columnNum > 0) {
+    columnNum--;
+    newColumn = String.fromCharCode(65 + (columnNum % 26)) + newColumn;
+    columnNum = Math.floor(columnNum / 26);
+  }
+  
+  return newColumn + row;
+}
 
 /**
  * Create a clickable manual update button in the "Software_Timeline" sheet

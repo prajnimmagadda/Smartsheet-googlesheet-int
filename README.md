@@ -5,6 +5,7 @@ A production-ready Google Apps Script solution that automatically synchronizes d
 ## 🚀 Features
 
 - **Real-time Synchronization**: Automatically updates Google Sheets when cells change in Smartsheet
+- **Multiple Smartsheet Support**: Sync data from multiple Smartsheets to one Google Sheet
 - **Flexible Cell Mapping**: Map any Smartsheet cell to any Google Sheets cell
 - **Production-Ready**: Comprehensive error handling, retry logic, and monitoring
 - **Security**: Webhook signature verification and rate limiting
@@ -28,6 +29,10 @@ Smartsheet-googlesheet-int/
 │   └── TestRunner.gs        # Production test runner
 ├── SETUP_GUIDE.md           # Detailed setup instructions
 ├── PRODUCTION_DEPLOYMENT.md # Production deployment guide
+├── MULTI_SMARTSHEET_GUIDE.md # Multiple Smartsheet setup guide
+├── CELL_MAPPING_GUIDE.md    # Cell mapping instructions
+├── MANUAL_UPDATE_BUTTON_GUIDE.md # Manual update button guide
+├── WEBHOOK_TROUBLESHOOTING.md # Webhook troubleshooting guide
 └── README.md               # This file
 ```
 
@@ -56,9 +61,33 @@ Smartsheet-googlesheet-int/
    createMappingFromTitleAndRow("Project Name", 1, "Sheet1", "A1", "Project Name");
    ```
 
+### 4. Multiple Smartsheet Setup (Optional)
+If you want to sync from multiple Smartsheets:
+
+1. **Enable multi-Smartsheet support** in CONFIG:
+   ```javascript
+   MULTI_SMARTSHEET_ENABLED: true,
+   SMARTSHEET_SOURCES: {
+     'primary': { id: 'YOUR_PRIMARY_SHEET_ID', name: 'Primary', description: 'Main project' },
+     'timeline': { id: 'YOUR_TIMELINE_SHEET_ID', name: 'Timeline', description: 'Development timeline' }
+   }
+   ```
+
+2. **Create mappings for each source**:
+   ```javascript
+   createMappingsForSource('timeline', 'Software_Timeline', 'A1');
+   createMappingsForSource('primary', 'ProjectTracker', 'B1');
+   ```
+
+3. **Sync specific sources**:
+   ```javascript
+   manualSync('timeline');  // Sync only timeline source
+   manualSync();           // Sync all sources
+   ```
+
 ### 5. Deploy and Test
 1. Deploy as web app
-2. Set up Smartsheet webhook
+2. Set up Smartsheet webhook(s)
 3. Run `runProductionTests()` to validate everything
 4. Verify timestamps are working with `testTimestampFunctionality()`
 
