@@ -14,9 +14,20 @@ function quickSetup() {
     setup();
     console.log('✓ Sheets created');
     
-    // Step 2: Create sample mappings
-    createSampleMapping();
-    console.log('✓ Sample mappings created');
+    // Step 2: Create mappings automatically if enabled, else samples
+    if (typeof CONFIG !== 'undefined' && CONFIG.AUTO_MAPPING_ENABLED) {
+      try {
+        const created = autoCreateMappings({ includeAllSources: CONFIG.MULTI_SMARTSHEET_ENABLED, googleSheetName: 'Software_Timeline' });
+        console.log(`✓ Automatic mappings created (${created})`);
+      } catch (err) {
+        console.log('⚠️  Auto mapping failed, falling back to sample mappings');
+        createSampleMapping();
+        console.log('✓ Sample mappings created');
+      }
+    } else {
+      createSampleMapping();
+      console.log('✓ Sample mappings created');
+    }
     
     // Step 3: Test the configuration
     const testResult = testIntegration();

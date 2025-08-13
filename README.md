@@ -15,6 +15,7 @@ A production-ready Google Apps Script solution that automatically synchronizes d
 - **Automatic Timestamps**: Shows last update time in each sheet
 - **Easy Smartsheet ID Discovery**: Built-in functions to get column and row IDs
 - **Smart Mapping Creation**: Create mappings using column titles instead of IDs
+- **Automatic Cell Mapping**: Optional auto-generate mappings during setup
 - **Easy Setup**: Automated setup wizards and configuration tools
 
 ## 📁 Project Structure
@@ -51,12 +52,18 @@ Smartsheet-googlesheet-int/
 ### 3. Configure Integration
 1. Update the `CONFIG` object in `Code.gs` with your credentials
 2. Run `setup()` to create required sheets
-3. Get Smartsheet column and row information:
+3. Optionally enable automatic cell mapping in `CONFIG`:
+   ```javascript
+   AUTO_MAPPING_ENABLED: true,
+   AUTO_MAPPING_START_CELL: 'A1',
+   AUTO_MAPPING_CREATE_TARGET_SHEETS: true
+   ```
+4. Get Smartsheet column and row information:
    ```javascript
    getSmartsheetColumnInfo();  // Creates ColumnInfo sheet
    getSmartsheetRowInfo();     // Creates RowInfo sheet
    ```
-4. Create mappings using column titles (no need to know IDs!):
+5. Create mappings using column titles (no need to know IDs!):
    ```javascript
    createMappingFromTitleAndRow("Project Name", 1, "Sheet1", "A1", "Project Name");
    ```
@@ -234,6 +241,14 @@ createMultipleMappings([
     description: "Project Status"
   }
 ]);
+
+// Automatically create mappings for first row across all columns
+autoCreateMappings({
+  smartsheetSource: 'primary',
+  googleSheetName: 'Software_Timeline',
+  startCell: 'A1',
+  includeAllSources: true
+});
 ```
 
 ## 🧪 Testing
