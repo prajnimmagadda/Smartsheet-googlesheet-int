@@ -63,7 +63,12 @@ const CONFIG = {
     fontColor: 'white',
     fontSize: 14,
     fontWeight: 'bold'
-  }
+  },
+  
+  // Automatic mapping settings
+  AUTO_MAPPING_ENABLED: true,
+  AUTO_MAPPING_START_CELL: 'A1',
+  AUTO_MAPPING_CREATE_TARGET_SHEETS: true
 };
 
 /**
@@ -369,35 +374,6 @@ function updateGoogleSheetCell(sheetName, cellRange, value) {
   }
 }
 
-/**
- * Log activities to the log sheet
- */
-function logActivity(level, message, details = {}) {
-  try {
-    let logSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG.LOG_SHEET_NAME);
-    
-    // Create log sheet if it doesn't exist
-    if (!logSheet) {
-      logSheet = SpreadsheetApp.getActiveSpreadsheet().insertSheet(CONFIG.LOG_SHEET_NAME);
-      logSheet.getRange('A1:D1').setValues([['Timestamp', 'Level', 'Message', 'Details']]);
-      logSheet.getRange('A:D').setFontWeight('bold');
-    }
-    
-    const timestamp = new Date().toISOString();
-    const detailsJson = JSON.stringify(details);
-    
-    logSheet.appendRow([timestamp, level, message, detailsJson]);
-    
-    // Keep only last 1000 log entries
-    const maxRows = 1000;
-    if (logSheet.getLastRow() > maxRows) {
-      logSheet.deleteRows(2, logSheet.getLastRow() - maxRows);
-    }
-    
-  } catch (error) {
-    console.error('Failed to log activity:', error);
-  }
-}
 
 /**
  * Manual sync function - can be triggered manually or via time-based trigger
@@ -654,24 +630,6 @@ function setup() {
           ['SmartsheetSource', 'SmartsheetColumnId', 'SmartsheetRowId', 'GoogleSheetName', 'GoogleSheetCell', 'Description']
         ]);
         mappingSheet.getRange('A:F').setFontWeight('bold');
-        
-        // Add sample mappings for each Smartsheet source
-        const sampleMappings = [];
-        Object.keys(CONFIG.SMARTSHEET_SOURCES).forEach((sourceKey, index) => {
-          const source = CONFIG.SMARTSHEET_SOURCES[sourceKey];
-          sampleMappings.push([
-            sourceKey, // SmartsheetSource
-            `COLUMN_ID_${index + 1}`, // SmartsheetColumnId
-            `ROW_ID_${index + 1}`, // SmartsheetRowId
-            source.name, // GoogleSheetName
-            `A${index + 1}`, // GoogleSheetCell
-            `${source.description} - Sample Mapping` // Description
-          ]);
-        });
-        
-        if (sampleMappings.length > 0) {
-          mappingSheet.getRange(2, 1, sampleMappings.length, 6).setValues(sampleMappings);
-        }
       } else {
         // Legacy mapping sheet structure
         mappingSheet.getRange('A1:E1').setValues([
@@ -703,6 +661,24 @@ function setup() {
       }
     } else {
       logActivity('INFO', 'Setup completed successfully');
+    }
+
+    // Auto-create mappings if enabled
+    if (CONFIG.AUTO_MAPPING_ENABLED) {
+      try {
+        const created = autoCreateMappings({
+          smartsheetSource: 'primary',
+          googleSheetName: 'Software_Timeline',
+          startCell: CONFIG.AUTO_MAPPING_START_CELL,
+          createTargetSheet: CONFIG.AUTO_MAPPING_CREATE_TARGET_SHEETS,
+          includeAllSources: CONFIG.MULTI_SMARTSHEET_ENABLED
+        });
+        logActivity('INFO', 'Automatic cell mapping completed in setup', { created });
+      } catch (autoMapError) {
+        logActivity('WARN', 'Setup completed but automatic cell mapping failed', {
+          error: autoMapError.toString()
+        });
+      }
     }
     
     // Create manual update button in Software_Timeline sheet (if enabled)
@@ -842,7 +818,17 @@ function logActivity(level, message, details = {}) {
   }
 }
 
-
+/**
+ * Get memory usage for logging
+ */
+function getMemoryUsage() {
+  try {
+    // Apps Script does not expose memory usage; return a placeholder value
+    return 0;
+  } catch (e) {
+    return 0;
+  }
+}
 
 /**
  * Batch update Google Sheets cells for better performance

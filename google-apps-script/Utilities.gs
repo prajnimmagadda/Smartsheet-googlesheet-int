@@ -2,16 +2,6 @@
  * Utility functions for Smartsheet to Google Sheets Integration
  */
 
-/**
- * Simple logging function for Utilities
- */
-function logActivity(level, message, details = {}) {
-  try {
-    console.log(`[${level}] ${message}`, details);
-  } catch (error) {
-    console.error('Failed to log activity:', error);
-  }
-}
 
 /**
  * Create a sample mapping template
@@ -23,8 +13,22 @@ function createSampleMapping() {
       throw new Error('Mapping sheet not found. Run setup() first.');
     }
     
+    const headers = mappingSheet.getRange(1, 1, 1, mappingSheet.getLastColumn()).getValues()[0];
+    const isEnhanced = headers.includes('SmartsheetSource');
+    
     // Add sample mappings
-    const sampleData = [
+    const sampleData = isEnhanced ? [
+      ['primary', '123456789', '987654321', 'Sheet1', 'A1', 'Project Name'],
+      ['primary', '123456790', '987654321', 'Sheet1', 'B1', 'Project Status'],
+      ['primary', '123456791', '987654321', 'Sheet1', 'C1', 'Start Date'],
+      ['primary', '123456792', '987654321', 'Sheet1', 'D1', 'End Date'],
+      ['primary', '123456793', '987654321', 'Sheet1', 'E1', 'Budget'],
+      ['primary', '123456789', '987654322', 'Sheet1', 'A2', 'Project Name'],
+      ['primary', '123456790', '987654322', 'Sheet1', 'B2', 'Project Status'],
+      ['primary', '123456791', '987654322', 'Sheet1', 'C2', 'Start Date'],
+      ['primary', '123456792', '987654322', 'Sheet1', 'D2', 'End Date'],
+      ['primary', '123456793', '987654322', 'Sheet1', 'E2', 'Budget']
+    ] : [
       ['123456789', '987654321', 'Sheet1', 'A1', 'Project Name'],
       ['123456790', '987654321', 'Sheet1', 'B1', 'Project Status'],
       ['123456791', '987654321', 'Sheet1', 'C1', 'Start Date'],
@@ -40,14 +44,15 @@ function createSampleMapping() {
     // Clear existing data (except headers)
     const lastRow = mappingSheet.getLastRow();
     if (lastRow > 1) {
-      mappingSheet.getRange(2, 1, lastRow - 1, 5).clear();
+      mappingSheet.getRange(2, 1, lastRow - 1, isEnhanced ? 6 : 5).clear();
     }
     
     // Add sample data
-    mappingSheet.getRange(2, 1, sampleData.length, 5).setValues(sampleData);
+    mappingSheet.getRange(2, 1, sampleData.length, isEnhanced ? 6 : 5).setValues(sampleData);
     
     logActivity('INFO', 'Sample mapping created', {
-      rowsAdded: sampleData.length
+      rowsAdded: sampleData.length,
+      schema: isEnhanced ? 'enhanced' : 'legacy'
     });
     
   } catch (error) {
@@ -1201,6 +1206,112 @@ function testTimestampFunctionality() {
     logActivity('ERROR', 'Timestamp functionality test failed', {
       error: error.toString()
     });
+    throw error;
+  }
+}
+
+function autoCreateMappings(options = {}) {
+  try {
+    const {
+      smartsheetSource = 'primary',
+      googleSheetName = 'Sheet1',
+      startCell = (CONFIG && CONFIG.AUTO_MAPPING_START_CELL) ? CONFIG.AUTO_MAPPING_START_CELL : 'A1',
+      createTargetSheet = (CONFIG && CONFIG.AUTO_MAPPING_CREATE_TARGET_SHEETS) ? CONFIG.AUTO_MAPPING_CREATE_TARGET_SHEETS : true,
+      includeAllSources = false,
+      limitColumns = null
+    } = options;
+
+    const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+
+    // Ensure target sheet exists if requested
+    if (createTargetSheet) {
+      let target = spreadsheet.getSheetByName(googleSheetName);
+      if (!target) {
+        target = spreadsheet.insertSheet(googleSheetName);
+        logActivity('INFO', 'Created target Google Sheet for auto mapping', { googleSheetName });
+      }
+    }
+
+    // Ensure mapping sheet exists and has headers
+    let mappingSheet = spreadsheet.getSheetByName(CONFIG.MAPPING_SHEET_NAME);
+    if (!mappingSheet) {
+      throw new Error('Mapping sheet not found. Run setup() first.');
+    }
+    const headerRow = mappingSheet.getRange(1, 1, 1, mappingSheet.getLastColumn() || 6).getValues()[0];
+    const isEnhanced = headerRow.includes('SmartsheetSource');
+
+    // Build list of sources
+    const sources = [];
+    if (includeAllSources && CONFIG.MULTI_SMARTSHEET_ENABLED) {
+      for (const key in CONFIG.SMARTSHEET_SOURCES) {
+        sources.push({ key, googleSheetName });
+      }
+    } else {
+      sources.push({ key: smartsheetSource, googleSheetName });
+    }
+
+    let totalCreated = 0;
+
+    sources.forEach(({ key }) => {
+      const info = getSmartsheetInfo(key);
+      if (!info) {
+        logActivity('WARN', 'Skipping auto mapping due to missing Smartsheet info', { smartsheetSource: key });
+        return;
+      }
+
+      const columns = Array.isArray(info.columns) ? info.columns : [];
+      const rows = Array.isArray(info.rows) ? info.rows : [];
+      if (columns.length === 0 || rows.length === 0) {
+        logActivity('WARN', 'Smartsheet has no columns or rows; cannot create mappings', { smartsheetSource: key });
+        return;
+      }
+
+      const selectedColumns = limitColumns ? columns.slice(0, limitColumns) : columns;
+
+      // Prepare mappings for first data row
+      const newMappings = selectedColumns.map((column, index) => {
+        const cellAddress = getNextCellAddress(startCell, index);
+        if (isEnhanced) {
+          return [
+            key,
+            column.id,
+            rows[0].id,
+            googleSheetName,
+            cellAddress,
+            `${info.sheetName} - ${column.title}`
+          ];
+        }
+        return [
+          column.id,
+          rows[0].id,
+          googleSheetName,
+          cellAddress,
+          `${info.sheetName} - ${column.title}`
+        ];
+      });
+
+      if (newMappings.length > 0) {
+        const startRow = mappingSheet.getLastRow() + 1;
+        mappingSheet.getRange(startRow, 1, newMappings.length, isEnhanced ? 6 : 5).setValues(newMappings);
+        totalCreated += newMappings.length;
+      }
+
+      logActivity('INFO', 'Auto mappings created for source', {
+        smartsheetSource: key,
+        mappingsCreated: newMappings.length,
+        googleSheetName,
+        startCell
+      });
+    });
+
+    logActivity('SUCCESS', 'Automatic cell mapping completed', {
+      totalMappingsCreated: totalCreated,
+      includeAllSources
+    });
+
+    return totalCreated;
+  } catch (error) {
+    logActivity('ERROR', 'Automatic cell mapping failed', { error: error.toString(), options });
     throw error;
   }
 }
